@@ -1,38 +1,93 @@
 # This workflow builds and publishes the conda package to the Numerics88 channel
-# using the openalea/action-build-publish-anaconda action.
 name: Conda Build And Publish
 
 on:
     release:
         types: [published]
     workflow_dispatch:
+        inputs:
+            release_tag:
+                description: 'Release tag to build'
+                required: true
+                type: string
+            publish:
+                description: 'Upload packages to Anaconda after building and testing'
+                default: false
+                type: boolean
+
+permissions:
+    contents: read
 
 jobs:
     build-and-publish:
         name: Conda deployment
         runs-on: ${{ matrix.os }}
+        defaults:
+            run:
+                shell: bash -el {0}
         strategy:
+          fail-fast: false
           matrix:
-            # OS types: Windows x64, macOS 13 (last intel based runner), macOS latest (Apple silicon), and Ubuntu x64
-            # ------------------------------------------------------
-            os: ["macos-latest", "macos-13", "ubuntu-latest", "windows-latest"]
+            # Apple silicon, Intel macOS, Linux x64, and Windows x64.
+            os: ["macos-latest", "macos-15-intel", "ubuntu-latest", "windows-latest"]
             python-minor-version: [9, 10, 11, 12]
 
         steps:
           - name: Checkout repo
             uses: actions/checkout@v4
             with:
-              ref: master
+              ref: ${{ github.event.release.tag_name || inputs.release_tag }}
               fetch-depth: 0
 
-          - name: Build and publish
-            uses: openalea/action-build-publish-anaconda@v0.1.5
+          - name: Set up Windows compiler
+            if: runner.os == 'Windows'
+            uses: ilammy/msvc-dev-cmd@v1
+
+          - name: Remove link executable that shadows MSVC
+            if: runner.os == 'Windows'
+            run: rm -f /usr/bin/link
+
+          - name: Set up Conda
+            uses: conda-incubator/setup-miniconda@v3
             with:
-              conda: conda-recipe/n88tools
-              mamba: false
-              python: ${{ matrix.python-minor-version }}
-              numpy: '22'
+              miniforge-version: latest
+              activate-environment: ""
+              auto-activate: true
               channels: Numerics88, conda-forge, defaults
-              token: ${{ secrets.ANACONDA_TOKEN }}
-              publish: true
-              label: main
+              conda-remove-defaults: "true"
+
+          - name: Install and verify build tools
+            run: |
+              # Conda discovers command plugins in its own (base) environment.
+              conda install --name base --yes conda-build anaconda-client
+              conda info
+              conda build --help
+              anaconda --version
+
+          - name: Build and test package
+            env:
+              BUILD_PYTHON: 3.${{ matrix.python-minor-version }}
+            run: |
+              conda build conda-recipe/n88tools \
+                --python "$BUILD_PYTHON" \
+                --numpy 1.26 \
+                --no-anaconda-upload \
+                --output-folder "$RUNNER_TEMP/conda-output"
+
+          - name: Upload packages
+            if: github.event_name == 'release' || inputs.publish
+            working-directory: ${{ runner.temp }}
+            env:
+              ANACONDA_API_TOKEN: ${{ secrets.ANACONDA_TOKEN }}
+            run: |
+              if [[ -z "$ANACONDA_API_TOKEN" ]]; then
+                echo "ANACONDA_TOKEN is required to publish packages."
+                exit 1
+              fi
+              shopt -s nullglob
+              packages=(conda-output/*/*.conda conda-output/*/*.tar.bz2)
+              if [[ ${#packages[@]} -eq 0 ]]; then
+                echo "No Conda packages were produced."
+                exit 1
+              fi
+              anaconda upload --skip-existing --no-progress --label main "${packages[@]}"
