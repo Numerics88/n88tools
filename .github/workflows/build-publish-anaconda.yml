@@ -62,7 +62,7 @@ jobs:
               conda install --name base --yes conda-build anaconda-client
               conda info
               conda build --help
-              anaconda --version
+              anaconda upload --help
 
           - name: Build and test package
             env:
