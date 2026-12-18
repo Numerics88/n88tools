@@ -14,13 +14,23 @@ on:
                 description: 'Upload packages to Anaconda after building and testing'
                 default: false
                 type: boolean
+            runner:
+                description: 'Runner to build on'
+                type: choice
+                default: all
+                options: [all, macos-26, macos-15-intel, ubuntu-24.04, windows-2022]
+            python_version:
+                description: 'Python version to build for'
+                type: choice
+                default: all
+                options: [all, '3.9', '3.10', '3.11', '3.12']
 
 permissions:
     contents: read
 
 jobs:
     build-and-publish:
-        name: Conda deployment
+        name: Conda (${{ matrix.os }}, Python ${{ matrix.python }})
         runs-on: ${{ matrix.os }}
         defaults:
             run:
@@ -29,19 +39,30 @@ jobs:
           fail-fast: false
           matrix:
             # Apple silicon, Intel macOS, Linux x64, and Windows x64.
-            os: ["macos-latest", "macos-15-intel", "ubuntu-latest", "windows-latest"]
-            python-minor-version: [9, 10, 11, 12]
+            os: ${{ fromJSON(inputs.runner && inputs.runner != 'all' && format('["{0}"]', inputs.runner) || '["macos-26", "macos-15-intel", "ubuntu-24.04", "windows-2022"]') }}
+            python: ${{ fromJSON(inputs.python_version && inputs.python_version != 'all' && format('["{0}"]', inputs.python_version) || '["3.9", "3.10", "3.11", "3.12"]') }}
 
         steps:
-          - name: Checkout repo
+          - name: Check out packaging recipe
             uses: actions/checkout@v4
             with:
-              ref: ${{ github.event.release.tag_name || inputs.release_tag }}
+              ref: ${{ github.workflow_sha }}
+              path: packaging
+              persist-credentials: false
+
+          - name: Check out release source
+            uses: actions/checkout@v4
+            with:
+              ref: refs/tags/${{ github.event.release.tag_name || inputs.release_tag }}
+              path: release-source
               fetch-depth: 0
+              persist-credentials: false
 
           - name: Set up Windows compiler
             if: runner.os == 'Windows'
             uses: ilammy/msvc-dev-cmd@v1
+            with:
+              vsversion: '2022'
 
           - name: Remove link executable that shadows MSVC
             if: runner.os == 'Windows'
@@ -53,7 +74,9 @@ jobs:
               miniforge-version: latest
               activate-environment: ""
               auto-activate: true
-              channels: Numerics88, conda-forge, defaults
+              channels: Numerics88, conda-forge
+              channel-priority: strict
+              conda-solver: libmamba
               conda-remove-defaults: "true"
 
           - name: Install and verify build tools
@@ -66,9 +89,12 @@ jobs:
 
           - name: Build and test package
             env:
-              BUILD_PYTHON: 3.${{ matrix.python-minor-version }}
+              BUILD_PYTHON: ${{ matrix.python }}
             run: |
-              conda build conda-recipe/n88tools \
+              # The recipe's relative source path points to the tagged checkout.
+              mkdir -p release-source/conda-recipe/n88tools
+              cp -R packaging/conda-recipe/n88tools/. release-source/conda-recipe/n88tools/
+              conda build release-source/conda-recipe/n88tools \
                 --python "$BUILD_PYTHON" \
                 --numpy 1.26 \
                 --no-anaconda-upload \
@@ -78,10 +104,11 @@ jobs:
             if: github.event_name == 'release' || inputs.publish
             working-directory: ${{ runner.temp }}
             env:
+              # The Anaconda.org token needs api:read for metadata and api:write for uploads.
               ANACONDA_API_TOKEN: ${{ secrets.ANACONDA_TOKEN }}
             run: |
               if [[ -z "$ANACONDA_API_TOKEN" ]]; then
-                echo "ANACONDA_TOKEN is required to publish packages."
+                echo "Set the ANACONDA_TOKEN secret to an Anaconda.org token with api:read and api:write access."
                 exit 1
               fi
               shopt -s nullglob
@@ -90,4 +117,4 @@ jobs:
                 echo "No Conda packages were produced."
                 exit 1
               fi
-              anaconda upload --skip-existing --no-progress --label main "${packages[@]}"
+              anaconda upload --user Numerics88 --skip-existing --no-progress --label main "${packages[@]}"
