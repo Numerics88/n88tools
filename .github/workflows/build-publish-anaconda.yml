@@ -58,16 +58,6 @@ jobs:
               fetch-depth: 0
               persist-credentials: false
 
-          - name: Set up Windows compiler
-            if: runner.os == 'Windows'
-            uses: ilammy/msvc-dev-cmd@v1
-            with:
-              vsversion: '2022'
-
-          - name: Remove link executable that shadows MSVC
-            if: runner.os == 'Windows'
-            run: rm -f /usr/bin/link
-
           - name: Set up Conda
             uses: conda-incubator/setup-miniconda@v3
             with:
@@ -94,7 +84,21 @@ jobs:
               # The recipe's relative source path points to the tagged checkout.
               mkdir -p release-source/conda-recipe/n88tools
               cp -R packaging/conda-recipe/n88tools/. release-source/conda-recipe/n88tools/
+
+              build_options=()
+              if [[ "$RUNNER_OS" == Windows ]]; then
+                # Leave room for Conda and MSVC activation under cmd.exe's PATH limit.
+                conda_root=$(cygpath -u "$CONDA_PREFIX")
+                windows_root=$(cygpath -u "$WINDIR")
+                git_exec_dir=$(cygpath -am "$(git --exec-path)")
+                git_cmd_dir=$(cygpath -u "${git_exec_dir%/mingw64/libexec/git-core}/cmd")
+                export PATH="$conda_root:$conda_root/Scripts:$conda_root/Library/bin:$conda_root/condabin:$windows_root/System32:$windows_root:$git_cmd_dir"
+                git --version
+                build_options+=(--croot "$RUNNER_TEMP/cb")
+              fi
+
               conda build release-source/conda-recipe/n88tools \
+                "${build_options[@]}" \
                 --python "$BUILD_PYTHON" \
                 --numpy 1.26 \
                 --no-anaconda-upload \
