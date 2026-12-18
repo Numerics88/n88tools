@@ -88,11 +88,10 @@ jobs:
               build_options=()
               if [[ "$RUNNER_OS" == Windows ]]; then
                 # Leave room for Conda and MSVC activation under cmd.exe's PATH limit.
-                conda_root=$(cygpath -u "$CONDA_PREFIX")
+                conda_root=$(cygpath -u "${CONDA_PREFIX:-$CONDA}")
                 windows_root=$(cygpath -u "$WINDIR")
-                git_exec_dir=$(cygpath -am "$(git --exec-path)")
-                git_cmd_dir=$(cygpath -u "${git_exec_dir%/mingw64/libexec/git-core}/cmd")
-                export PATH="$conda_root:$conda_root/Scripts:$conda_root/Library/bin:$conda_root/condabin:$windows_root/System32:$windows_root:$git_cmd_dir"
+                git_executable=$(type -P git)
+                export PATH="$conda_root:$conda_root/Scripts:$conda_root/Library/bin:$conda_root/condabin:$windows_root/System32:$windows_root:${git_executable%/*}"
                 git --version
                 build_options+=(--croot "$RUNNER_TEMP/cb")
               fi
