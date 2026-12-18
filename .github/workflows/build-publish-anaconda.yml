@@ -77,27 +77,47 @@ jobs:
               conda build --help
               anaconda upload --help
 
-          - name: Build and test package
-            env:
-              BUILD_PYTHON: ${{ matrix.python }}
+          - name: Stage packaging recipe
             run: |
               # The recipe's relative source path points to the tagged checkout.
               mkdir -p release-source/conda-recipe/n88tools
               cp -R packaging/conda-recipe/n88tools/. release-source/conda-recipe/n88tools/
 
-              build_options=()
-              if [[ "$RUNNER_OS" == Windows ]]; then
-                # Leave room for Conda and MSVC activation under cmd.exe's PATH limit.
-                conda_root=$(cygpath -u "${CONDA_PREFIX:-$CONDA}")
-                windows_root=$(cygpath -u "$WINDIR")
-                git_executable=$(type -P git)
-                export PATH="$conda_root:$conda_root/Scripts:$conda_root/Library/bin:$conda_root/condabin:$windows_root/System32:$windows_root:${git_executable%/*}"
-                git --version
-                build_options+=(--croot "$RUNNER_TEMP/cb")
-              fi
+          - name: Build and test package on Windows
+            if: runner.os == 'Windows'
+            shell: pwsh
+            env:
+              BUILD_PYTHON: ${{ matrix.python }}
+            run: |
+              $gitDirectory = Split-Path -Parent (Get-Command git.exe -CommandType Application).Source
+              $condaRoot = $env:CONDA
+              # Keep native paths for cmd.exe and leave room for MSVC activation.
+              $env:Path = @(
+                $condaRoot
+                "$condaRoot\Scripts"
+                "$condaRoot\Library\bin"
+                "$condaRoot\condabin"
+                "$env:SystemRoot\System32"
+                $env:SystemRoot
+                $gitDirectory
+              ) -join ';'
+              $buildArgs = @(
+                'build', 'release-source/conda-recipe/n88tools'
+                '--croot', (Join-Path $env:RUNNER_TEMP 'cb')
+                '--python', $env:BUILD_PYTHON
+                '--numpy', '1.26'
+                '--no-anaconda-upload'
+                '--output-folder', (Join-Path $env:RUNNER_TEMP 'conda-output')
+              )
+              & "$condaRoot\Scripts\conda.exe" @buildArgs
+              exit $LASTEXITCODE
 
+          - name: Build and test package
+            if: runner.os != 'Windows'
+            env:
+              BUILD_PYTHON: ${{ matrix.python }}
+            run: |
               conda build release-source/conda-recipe/n88tools \
-                "${build_options[@]}" \
                 --python "$BUILD_PYTHON" \
                 --numpy 1.26 \
                 --no-anaconda-upload \
